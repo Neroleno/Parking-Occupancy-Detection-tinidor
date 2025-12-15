@@ -51,7 +51,7 @@ def detect_parking_spaces_automatic(img):
     
     return parking_spaces
 
-def calculate_occupancy(roi, edge_threshold=40.0):
+def calculate_occupancy(roi, edge_threshold):
     if roi.size == 0:
         return 0.0
     
@@ -59,7 +59,7 @@ def calculate_occupancy(roi, edge_threshold=40.0):
     gray_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2GRAY)
     hsv_roi = cv2.cvtColor(roi, cv2.COLOR_BGR2HSV)
     v_channel = hsv_roi[:, :, 2]
-    dark_pixels = v_channel < 130  # Darker threshold
+    dark_pixels = v_channel < 121  # Darker threshold
     darkness_ratio = np.count_nonzero(dark_pixels) / roi.size
     
     # 2. SATURATION DETECTION 
@@ -67,11 +67,22 @@ def calculate_occupancy(roi, edge_threshold=40.0):
     low_saturation = s_channel < 60
     low_sat_ratio = np.count_nonzero(low_saturation) / roi.size
     
-    # 3. EDGE DETECTION (
+    # 3. EDGE DENSITY (adaptive thresholded Sobel magnitude / EPR)
     Ix = cv2.Sobel(gray_roi, cv2.CV_64F, 1, 0, ksize=3)
     Iy = cv2.Sobel(gray_roi, cv2.CV_64F, 0, 1, ksize=3)
     magnitude = cv2.magnitude(Ix, Iy)
-    edges = magnitude > edge_threshold
+
+    # Adaptive threshold around the nominal edge_threshold value
+    mean_mag = magnitude.mean()
+    std_mag = magnitude.std()
+    adaptive_threshold = mean_mag + 0.5 * std_mag
+
+    # Clamp adaptive threshold to a band around the provided edge_threshold
+    min_thresh = edge_threshold * 0.5
+    max_thresh = edge_threshold * 1.5
+    adaptive_threshold = np.clip(adaptive_threshold, min_thresh, max_thresh)
+
+    edges = magnitude > adaptive_threshold
     edge_ratio = np.count_nonzero(edges) / roi.size
     
     # 4. INTENSITY VARIANCE 
@@ -92,19 +103,23 @@ def calculate_occupancy(roi, edge_threshold=40.0):
     
     # Weighted combination
     occupancy_score = (
-        0.25 * darkness_ratio +      # Dark pixels = occupied
+        0.15 * darkness_ratio +      # Dark pixels = occupied
         0.20 * edge_ratio +          # More edges = car texture
         0.20 * variance_score +      # More variance = car
         0.15 * contrast_score +      # More contrast = car
-        0.15 * low_sat_ratio +       # Low saturation = car
+        0.18 * low_sat_ratio +       # Low saturation = car
         0.05 * hist_score            # Histogram variation
     )
+
+    # Shadow guard: dark but low-texture regions are likely shadows, not cars
+    if darkness_ratio > 0.35 and edge_ratio < 0.02 and variance_score < 0.35:
+        occupancy_score *= 0.4
     
     return min(occupancy_score, 1.0)
 
 def check_parking_space(img, posList):
     width, height = 107, 48 
-    occupancy_threshold = 0.35  
+    occupancy_threshold = 0.33  
     space_counter = 0
     occupied_counter = 0
 
@@ -119,7 +134,7 @@ def check_parking_space(img, posList):
             continue
         
         # Calculate occupancy score
-        occupancy_score = calculate_occupancy(imgCrop, edge_threshold=35.0)
+        occupancy_score = calculate_occupancy(imgCrop, edge_threshold=40.0)
         
         # Determine Status
         if occupancy_score < occupancy_threshold:
